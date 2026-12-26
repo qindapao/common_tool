@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"sort"
 	"strings"
@@ -137,8 +138,8 @@ func writeLeaf(buf *bytes.Buffer, v any, indent int) {
 				fmt.Fprintf(buf, "%s%s\n", indentStr, line)
 			}
 		}
-	case float64:
-		fmt.Fprintf(buf, "i:%v\n", val)
+	case json.Number:
+		fmt.Fprintf(buf, "i:%s\n", val.String())
 	case bool:
 		if val {
 			fmt.Fprintf(buf, "t:true\n")
@@ -160,10 +161,10 @@ func writeTrieLeaf(buf *bytes.Buffer, v any, path string, trieSep string) {
 	switch val := v.(type) {
 	case string:
 		fmt.Fprintf(buf, " [%s]=%s", sh.BashANSIQuote(path), sh.BashANSIQuote(val))
-	case float64:
+	case json.Number:
 		fmt.Fprintf(buf, " [%s]=%s",
 			sh.BashANSIQuote(path),
-			sh.BashANSIQuote(fmt.Sprintf("%v", val)+trieSep),
+			sh.BashANSIQuote(val.String()+trieSep),
 		)
 	case bool:
 		if val {
@@ -226,6 +227,11 @@ func prefixValue(v gjson.Result) string {
 			prefix = "s:"
 		case gjson.Number:
 			prefix = "i:"
+			// gjson.Result.String() 会规范化带小数点/指数的数字；
+			// Raw 保留原始 JSON 数字文本。
+			if v.Raw != "" {
+				suffix = v.Raw
+			}
 		case gjson.True:
 			prefix = "t:"
 		case gjson.False:
@@ -281,11 +287,51 @@ func outputBash(res gjson.Result) *errorutil.ExitErrorWithCode {
 		fmt.Printf("%s", strings.Join(parts, " "))
 	} else {
 		// 这里不处理null,因为会和字符串的null冲突
+		// Number 使用 Raw 保留原始数字文本，避免 gjson.String() 规范化小数/指数。
+		suffix := res.String()
+		if res.Type == gjson.Number && res.Raw != "" {
+			suffix = res.Raw
+		}
 		// 结尾增加一个补充字符是为了防止Bash中$()自动去掉结尾的换行符行为
-		fmt.Printf("%sX", res.String())
+		fmt.Printf("%sX", suffix)
 	}
 
 	return outputType(res)
+}
+
+// decodeJSONUseNumber 用流式解码器读取一个 JSON 值，
+// 并在解码到 any 时把数字保留为 json.Number。
+// 它与 json.Unmarshal 一样要求输入只有一个顶层 JSON 值，尾部只能有空白。
+func decodeJSONUseNumber(data []byte, out any) error {
+	// 用 bytes.Reader 包住字节数据，因为 Decoder 需要 io.Reader。
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	// 只改变 JSON 数字在 any 中的类型：float64 -> json.Number；
+	// 字符串、布尔、null、数组、对象仍保持原来的 Go 类型。
+	decoder.UseNumber()
+
+	// 读取第一个（也是唯一允许的）顶层 JSON 值到 out。
+	// 注意：Decoder.Decode 只读一个值，不会像 json.Unmarshal 那样检查尾部。
+	if err := decoder.Decode(out); err != nil {
+		return err
+	}
+
+	// Decoder 是流式的：第一次 Decode 只消费一个 JSON 值，
+	// 后面的第二个值或其它内容仍留在输入里，所以这里还要再读一次确认。
+	//   - 空白：再读一次会得到 io.EOF，这是正常结束；
+	//   - 第二个 JSON 值：再读一次返回 nil，必须报错；
+	//   - 非法内容：再读一次返回语法错误，原样返回。
+	//
+	// new(any) 只是提供一个临时目标来“再读一次”，读到的值直接丢弃。
+	// 如果第二次 Decode 返回 io.EOF，说明第一个值之后只有空白，输入合法。
+	if err := decoder.Decode(new(any)); err != io.EOF {
+		if err == nil {
+			// 第二次 Decode 成功：输入里还有第二个顶层 JSON 值。
+			return fmt.Errorf("unexpected trailing JSON value")
+		}
+		// 第二次 Decode 返回语法错误：尾部是非法内容。
+		return err
+	}
+	return nil
 }
 
 func formatJSON(data []byte, format JSONFormat, trieSep string) []byte {
@@ -303,7 +349,7 @@ func formatJSON(data []byte, format JSONFormat, trieSep string) []byte {
 		return data
 	case JSONFormatHuman:
 		var raw any
-		if err := json.Unmarshal(data, &raw); err != nil {
+		if err := decodeJSONUseNumber(data, &raw); err != nil {
 			return fmt.Appendf(nil, "error: %v", err)
 		}
 		var buf bytes.Buffer
@@ -316,7 +362,7 @@ func formatJSON(data []byte, format JSONFormat, trieSep string) []byte {
 		return buf.Bytes()
 	case JSONFormatTrie:
 		var raw any
-		if err := json.Unmarshal(data, &raw); err != nil {
+		if err := decodeJSONUseNumber(data, &raw); err != nil {
 			return fmt.Appendf(nil, "error: %v", err)
 		}
 		var buf bytes.Buffer

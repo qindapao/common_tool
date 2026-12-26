@@ -19,7 +19,7 @@ var (
 	GjsonVersion  string
 	SjsonVersion  string
 	PrettyVersion string
-	QqjsonVersion string = "v1.0.3"
+	QqjsonVersion string = "v1.0.4"
 )
 
 // 数组和字典指定写入可以不在这个工具中做
@@ -386,7 +386,7 @@ printf "%s" "$str" | ./gobolt json -m e -k stdin
 				if err != nil {
 					return fmt.Errorf("无法读取文件 %s: %w", opts.FileInput, err)
 				}
-				if err := json.Unmarshal(jsonData, &opts.Input); err != nil {
+				if err := decodeJSONUseNumber(jsonData, &opts.Input); err != nil {
 					return fmt.Errorf("无效的 JSON 文件内容: %v", err)
 				}
 			} else if opts.RawFileInput != "" {
@@ -396,7 +396,7 @@ printf "%s" "$str" | ./gobolt json -m e -k stdin
 				}
 				opts.Input = data
 			} else if opts.JSONInput != "" {
-				if err := json.Unmarshal([]byte(opts.JSONInput), &opts.Input); err != nil {
+				if err := decodeJSONUseNumber([]byte(opts.JSONInput), &opts.Input); err != nil {
 					return fmt.Errorf("无效的 JSON 字符串: %v", err)
 				}
 			} else {
@@ -581,12 +581,11 @@ func parseTypedValue(raw string) (any, error) {
 		// 纯字符串
 		return content, nil
 	case "j:":
-		// JSON 字符串，需要 Unmarshal
-		var v any
-		if err := json.Unmarshal([]byte(content), &v); err != nil {
-			return nil, fmt.Errorf("无效的 JSON 值: %v", err)
+		// 保留原始 JSON 文本，避免数字先经 float64 转换而丢失精度/字面形式。
+		if !json.Valid([]byte(content)) {
+			return nil, fmt.Errorf("无效的 JSON 值: %s", content)
 		}
-		return v, nil
+		return json.RawMessage(content), nil
 	default:
 		return nil, fmt.Errorf("未知的值前缀: %s", prefix)
 	}

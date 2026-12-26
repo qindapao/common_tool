@@ -13,7 +13,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-const TOOL_VERSION = "1.0.3+20261124"
+const TOOL_VERSION = "1.0.4+20261226"
 
 func main() {
 	var rootCmd = &cobra.Command{
